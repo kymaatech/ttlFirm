@@ -170,7 +170,7 @@ but it stops the site arguing for the legal pages, which it previously was.
 
 ## If email isn't arriving
 
-The site does **not** use SMTP. It uses Azure Communication Services Email,
+The site does **not** use SMTP. It uses Resend (resend.com),
 which is an HTTPS API — there is no port, no SMTP username, and nothing a mail
 client would recognise, so SMTP settings are the wrong place to look.
 
@@ -179,17 +179,18 @@ node scripts/email-doctor.mjs                      # check the configuration
 node scripts/email-doctor.mjs --send you@email.com # send a real test
 ```
 
-The second one prints Azure's own error, which is what actually identifies the
+The second one prints Resend's own error, which is what actually identifies the
 cause. In order of how often it turns out to be each:
 
 1. The environment variables are set locally but not on the host — `.env.local`
    is never deployed, and the host needs its own copy plus a redeploy.
-2. The sender domain is Verified in the Email Communication Service but never
-   **connected** to the Communication Service. They are two Azure resources and
-   the link is a separate step.
-3. `SENDER_EMAIL_ADDRESS` isn't the exact MailFrom address Azure shows.
-4. It sent, and went to Junk — Azure-managed `*.azurecomm.net` domains have no
-   sending reputation.
+2. `send.turuchilawfirm.com` isn't showing **Verified** at resend.com → Domains,
+   usually because its DNS records are missing or mistyped at Squarespace.
+3. `LEAD_FROM_EMAIL` isn't an address on that verified domain.
+4. It sent, and went to Junk. resend.com → Emails shows what happened to each
+   message.
+
+Full setup steps are in `RESEND-SETUP.md`.
 
 ## Checking it worked
 

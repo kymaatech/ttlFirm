@@ -1,5 +1,5 @@
 import { createClient } from "@sanity/client";
-import { EmailClient } from "@azure/communication-email";
+import { Resend } from "resend";
 
 /**
  * A review left on the website.
@@ -30,8 +30,11 @@ const WRITE_TOKEN = process.env.SANITY_WRITE_TOKEN;
 const PROJECT_ID = process.env.NEXT_PUBLIC_SANITY_PROJECT_ID || "5lgtr8bc";
 const DATASET = process.env.NEXT_PUBLIC_SANITY_DATASET || "production";
 
-const connectionString = process.env.ACS_CONNECTION_STRING;
-const senderAddress = process.env.SENDER_EMAIL_ADDRESS;
+// Same sender and key as /api/email — see the notes at the top of that route.
+const resendApiKey = process.env.RESEND_API_KEY;
+const fromAddress =
+  process.env.LEAD_FROM_EMAIL ||
+  "The Turuchi Law Firm <website@send.turuchilawfirm.com>";
 const recipient = process.env.LEAD_RECIPIENT_EMAIL || "info@turuchilawfirm.com";
 
 const escapeHtml = (value = "") =>
@@ -131,9 +134,9 @@ export const POST = async (req) => {
   /* --------------------------------------------------- 2. tell the firm */
   let emailed = false;
 
-  if (connectionString && senderAddress) {
+  if (resendApiKey) {
     try {
-      const emailClient = new EmailClient(connectionString);
+      const resend = new Resend(resendApiKey);
       const rows = [
         ["Name", cleanName],
         ["Email", email || "(not given)"],
@@ -146,36 +149,38 @@ export const POST = async (req) => {
         ],
       ];
 
-      await emailClient.beginSend({
-        senderAddress,
-        recipients: { to: [{ address: recipient }] },
-        ...(email.includes("@") ? { replyTo: [{ address: email }] } : {}),
-        content: {
-          subject: `New ${stars}-star review from ${cleanName} — awaiting approval`,
-          plainText:
-            rows.map(([k, v]) => `${k}: ${v}`).join("\n") +
-            `\n\nReview:\n${cleanReview || "(no text — rating only)"}\n\n` +
-            "This is NOT live on the website. Open Sanity Studio → Reviews & Testimonials, " +
-            "read it, then switch on 'Approved for the website' and set Status to Active.",
-          html:
-            `<h2 style="font-family:system-ui">New ${stars}-star review — awaiting approval</h2>` +
-            "<table style='font-family:system-ui;border-collapse:collapse'>" +
-            rows
-              .map(
-                ([k, v]) =>
-                  `<tr><td style="padding:4px 12px 4px 0;color:#666">${escapeHtml(k)}</td>` +
-                  `<td style="padding:4px 0"><strong>${escapeHtml(v)}</strong></td></tr>`
-              )
-              .join("") +
-            "</table>" +
-            `<p style="font-family:system-ui;white-space:pre-wrap;border-left:3px solid #D97706;padding-left:12px">${escapeHtml(
-              cleanReview || "(no text — rating only)"
-            )}</p>` +
-            "<p style='font-family:system-ui;color:#666'>This is <strong>not</strong> live on the " +
-            "website. Open Sanity Studio → Reviews &amp; Testimonials, read it, then switch on " +
-            "&ldquo;Approved for the website&rdquo; and set Status to Active.</p>",
-        },
+      // The Resend SDK does not throw on a rejected send; it resolves with
+      // `error` set. Unchecked, a failed send would count as "emailed" below
+      // and an unsaved review could be lost behind a thank-you.
+      const { error } = await resend.emails.send({
+        from: fromAddress,
+        to: [recipient],
+        ...(email.includes("@") ? { replyTo: email } : {}),
+        subject: `New ${stars}-star review from ${cleanName} — awaiting approval`,
+        text:
+          rows.map(([k, v]) => `${k}: ${v}`).join("\n") +
+          `\n\nReview:\n${cleanReview || "(no text — rating only)"}\n\n` +
+          "This is NOT live on the website. Open Sanity Studio → Reviews & Testimonials, " +
+          "read it, then switch on 'Approved for the website' and set Status to Active.",
+        html:
+          `<h2 style="font-family:system-ui">New ${stars}-star review — awaiting approval</h2>` +
+          "<table style='font-family:system-ui;border-collapse:collapse'>" +
+          rows
+            .map(
+              ([k, v]) =>
+                `<tr><td style="padding:4px 12px 4px 0;color:#666">${escapeHtml(k)}</td>` +
+                `<td style="padding:4px 0"><strong>${escapeHtml(v)}</strong></td></tr>`
+            )
+            .join("") +
+          "</table>" +
+          `<p style="font-family:system-ui;white-space:pre-wrap;border-left:3px solid #D97706;padding-left:12px">${escapeHtml(
+            cleanReview || "(no text — rating only)"
+          )}</p>` +
+          "<p style='font-family:system-ui;color:#666'>This is <strong>not</strong> live on the " +
+          "website. Open Sanity Studio → Reviews &amp; Testimonials, read it, then switch on " +
+          "&ldquo;Approved for the website&rdquo; and set Status to Active.</p>",
       });
+      if (error) throw new Error(`${error.name}: ${error.message}`);
       emailed = true;
     } catch (error) {
       console.error("Could not email the review notification:", error?.message);
@@ -191,7 +196,7 @@ export const POST = async (req) => {
     console.error(
       "A review was received and went nowhere.",
       `Sanity: ${storeError}.`,
-      `Email: ${connectionString && senderAddress ? "send failed" : "not configured"}.`,
+      `Email: ${resendApiKey ? "send failed" : "not configured"}.`,
       "Review text follows so it is at least in the server log:",
       JSON.stringify({ name: cleanName, email, rating: stars, review: cleanReview })
     );

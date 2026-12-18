@@ -3,7 +3,7 @@
  *
  * Next.js loads `.env.local` for you; a plain `node scripts/…` run does not,
  * which is why these scripts kept asking for a token that was already sitting
- * in the file. This closes that gap: put SANITY_WRITE_TOKEN (and the ACS
+ * in the file. This closes that gap: put SANITY_WRITE_TOKEN (and the Resend
  * variables) in `.env.local` once and every script here finds them.
  *
  * Deliberately small. It is not dotenv and does not try to be — no variable

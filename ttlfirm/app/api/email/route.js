@@ -1,19 +1,48 @@
-import { EmailClient, KnownEmailSendStatus } from "@azure/communication-email";
+import { Resend } from "resend";
 import { client } from "@/lib/sanity.client";
 
-const connectionString = process.env.ACS_CONNECTION_STRING;
-const senderAddress = process.env.SENDER_EMAIL_ADDRESS;
-const fallbackRecipient = process.env.LEAD_RECIPIENT_EMAIL || "info@turuchilawfirm.com";
-
 /**
- * Where enquiries land.
+ * Where website enquiries go.
  *
  * Every contact form AND every message from the "Text us!" widget comes
  * through this route, so this one address is the answer to "where does the
  * text go" — it goes to an inbox, as an email.
  *
- * The firm can change it themselves in Site Settings → Contact without a
- * deploy. If Sanity is unreachable the server's own setting is used rather
+ * WHY RESEND AND NOT AZURE (December 2026)
+ *
+ * This used to send through Azure Communication Services. On 3 December 2026
+ * it began failing with `Denied by the resource provider` and dropped real
+ * enquiries for eleven days before anyone noticed. The cause was not the code:
+ * the Azure subscription behind the Communication Service had lapsed, taking
+ * the resource with it. The connection string pointed at something that no
+ * longer existed.
+ *
+ * It was also sending from `DoNotReply@<guid>.azurecomm.net`, an
+ * Azure-*managed* domain, which Microsoft provides for testing. Those are rate
+ * limited, carry no sending reputation, and can be throttled or denied without
+ * notice. A law firm's entire lead capture should not sit on one.
+ *
+ * Resend sends from the firm's own verified domain, which fixes both: nothing
+ * to expire, and mail that authenticates as genuinely from turuchilawfirm.com
+ * instead of landing in Junk.
+ *
+ * ENVIRONMENT
+ *
+ *   RESEND_API_KEY     re_... from resend.com → API Keys
+ *   LEAD_FROM_EMAIL    the verified sender, e.g.
+ *                      "The Turuchi Law Firm <website@send.turuchilawfirm.com>"
+ *   LEAD_RECIPIENT_EMAIL  fallback inbox; Sanity overrides it (see below)
+ */
+
+const resendApiKey = process.env.RESEND_API_KEY;
+const fromAddress =
+  process.env.LEAD_FROM_EMAIL ||
+  "The Turuchi Law Firm <website@send.turuchilawfirm.com>";
+const fallbackRecipient = process.env.LEAD_RECIPIENT_EMAIL || "info@turuchilawfirm.com";
+
+/**
+ * The firm can change where enquiries land in Site Settings → Contact without
+ * a deploy. If Sanity is unreachable the server's own setting is used rather
  * than the send being abandoned: losing a lead is far worse than sending it to
  * yesterday's address.
  */
@@ -167,56 +196,72 @@ export const POST = async (req) => {
     </div>
   </div>`;
 
-  if (!connectionString || !senderAddress) {
-    console.error("Email is not configured: ACS_CONNECTION_STRING / SENDER_EMAIL_ADDRESS missing.");
+  if (!resendApiKey) {
+    console.error("Email is not configured: RESEND_API_KEY is missing on this host.");
     return Response.json(
       { success: false, message: "Email service is not configured" },
       { status: 500 }
     );
   }
 
-  const emailMessage = {
-    senderAddress,
-    recipients: { to: [{ address: await resolveRecipient() }] },
-    replyTo: email ? [{ address: email, displayName: name }] : undefined,
-    content: {
-      subject: `New ${smsConsent ? "[SMS OPT-IN] " : ""}enquiry — ${name}`,
-      plainText,
-      html,
-    },
-  };
+  const recipient = await resolveRecipient();
 
+  /**
+   * THE ONE THING TO KNOW ABOUT THE RESEND SDK: it does NOT throw when a send
+   * fails. It resolves to `{ data, error }`, and `error` being set is the
+   * failure. Wrapping this in try/catch alone — the obvious way to port the
+   * Azure version — would treat every rejected send as a success and show the
+   * visitor a thank-you for a message nobody received. So the result is
+   * checked explicitly, and the catch is only there for the network itself
+   * falling over.
+   */
   try {
-    // Named to avoid shadowing the Sanity client imported at the top.
-    const emailClient = new EmailClient(connectionString);
-    const poller = await emailClient.beginSend(emailMessage);
-    const result = await poller.pollUntilDone();
+    const resend = new Resend(resendApiKey);
 
-    if (result.status === KnownEmailSendStatus.Succeeded) {
-      return Response.json({ success: true, message: "Message sent" }, { status: 200 });
-    }
-    throw new Error(`Send finished with status ${result.status}`);
-  } catch (error) {
-    // The previous version tried to "retry in the background" inside a
-    // setTimeout after the response had already been returned — on a
-    // serverless runtime that callback is never guaranteed to run, and it
-    // referenced a variable that was out of scope, so it always threw.
-    //
-    // Log enough to diagnose from the host's log viewer without opening the
-    // code: a bare "Failed to send" tells whoever is on call nothing, and the
-    // three things that actually go wrong (a rotated key, an unlinked sender
-    // domain, a rejected reply-to) each have a distinct signature here.
-    console.error("Lead email failed to send.", {
-      code: error?.code || error?.statusCode || "none",
-      message: error?.message,
-      senderAddress,
-      hadReplyTo: Boolean(email),
-      details: error?.details,
+    const { data, error } = await resend.emails.send({
+      from: fromAddress,
+      to: [recipient],
+      subject: `New ${smsConsent ? "[SMS OPT-IN] " : ""}enquiry — ${name}`,
+      html,
+      text: plainText,
+      // So the firm can hit Reply and answer the enquirer directly, rather
+      // than replying to the website's own sending address.
+      ...(email ? { replyTo: email } : {}),
     });
-    console.error(
-      "Run `node scripts/email-doctor.mjs --send you@example.com` to reproduce this " +
-        "with Azure's own error message."
+
+    if (error) {
+      // Logged as a structured object so the three things that actually go
+      // wrong each have a distinct signature in the Vercel log viewer: an
+      // invalid key, a `from` address on an unverified domain, and a
+      // malformed reply-to taken from the form.
+      console.error("Lead email failed to send.", {
+        name: error.name,
+        message: error.message,
+        from: fromAddress,
+        to: recipient,
+        hadReplyTo: Boolean(email),
+      });
+      console.error(
+        "Run `node scripts/email-doctor.mjs --send you@example.com` to reproduce " +
+          "this with Resend's own error message."
+      );
+      return Response.json(
+        { success: false, message: "Failed to send message" },
+        { status: 500 }
+      );
+    }
+
+    return Response.json(
+      { success: true, message: "Message sent", id: data?.id },
+      { status: 200 }
     );
+  } catch (thrown) {
+    // Only reached if the request never completed — DNS, TLS, a timeout.
+    console.error("Lead email threw before Resend could answer.", {
+      message: thrown?.message,
+      from: fromAddress,
+      to: recipient,
+    });
     return Response.json(
       { success: false, message: "Failed to send message" },
       { status: 500 }
