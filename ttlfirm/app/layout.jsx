@@ -111,6 +111,22 @@ const Rootlayout = async ({ children }) => {
             __html: "document.documentElement.classList.add('js-motion')",
           }}
         />
+
+        {/* Google Tag Manager, on every page. Tags are managed inside the
+            container at tagmanager.google.com, not here. If a tag for GA4,
+            Google Ads or Meta is added there, leave its ID empty in Sanity
+            (Site Settings → Ad Tracking) or every visit is counted twice. */}
+        <script
+          async
+          src="https://www.googletagmanager.com/gtm.js?id=GTM-W95GP7TP"
+        />
+        <script
+          dangerouslySetInnerHTML={{
+            __html:
+              "window.dataLayer = window.dataLayer || []; function gtag(){dataLayer.push(arguments);} gtag('js', new Date());",
+          }}
+        />
+
         <MotionRoot />
 
         <SiteSettingsProvider value={siteSettings}>
